@@ -119,6 +119,19 @@ class JEPAActorCriticTrainer:
         # v11/v18/v20 configs reproduce exactly (default off).
         self.use_value_baseline = cfg.get("use_value_baseline", False)
 
+        # v23: put V on the same state as the return it is compared with.
+        # imagine_rollout stores V(s_{t+1}) in values[t], but lambda_returns[t]
+        # is the return from s_t. Up to v22 the critic was trained on the pair
+        # (s_{t+1}, R_t) and the v21/v22 baseline was V(s_{t+1}). The actor
+        # signal R_t - V(s_{t+1}) is then exactly the critic's own residual,
+        # which averages to zero for every action: no policy gradient at all.
+        # True: critic trains on (s_t, R_t) and the baseline is V(s_t).
+        # Default off so v11-v22 reproduce exactly.
+        self.align_values = cfg.get("align_values", False)
+        if self.use_value_baseline and not self.align_values:
+            print("WARNING: use_value_baseline without align_values removes the "
+                  "actor signal (the v21/v22 bug). Set align_values: true.")
+
         # v22: Prioritized reward-proximal imagination starts.
         # v21 lag-0 diagnosis: imagination is reward-barren (imagined_reward
         # ~= -0.01 the whole run; a 15-step rollout on sparse-reward Pong almost
@@ -486,6 +499,16 @@ class JEPAActorCriticTrainer:
             rewards, values, self.gamma, self.lambda_, continuations=conts
         )
 
+        # State that lambda_returns[:, t] belongs to, and V of that state.
+        if self.align_values:
+            # s_0 (real start state), s_1 ... s_{H-1}
+            critic_states = torch.cat([start_emb.unsqueeze(1), emb_imag[:, :-1]], dim=1)
+            with torch.no_grad():
+                baseline = self.target_critic(critic_states).clamp(-10, 10)
+        else:
+            critic_states = emb_imag    # s_1 ... s_H (one step too late)
+            baseline = values
+
         # ── Return normalization for actor (percentile-based, DreamerV3-style) ──
         # Only used for actor REINFORCE signal, NOT for critic targets.
         self._update_return_stats(lambda_returns)
@@ -497,7 +520,7 @@ class JEPAActorCriticTrainer:
         # percentile-normalized returns, the original baseline-free signal.
         if self.use_value_baseline:
             scale, _ = self._return_scale_offset()
-            actor_signal = ((lambda_returns - values) / scale).detach()
+            actor_signal = ((lambda_returns - baseline) / scale).detach()
         else:
             actor_signal = self._normalize_returns(lambda_returns).detach()
         actor_loss = -(actor_signal * log_probs).mean() \
@@ -522,7 +545,7 @@ class JEPAActorCriticTrainer:
         #   (bounded gradients, handles regime shifts naturally)
         # Scalar mode: MSE on raw lambda-returns (v6-v9 fallback)
         imag_critic_loss = self.critic.compute_loss(
-            emb_imag.detach(), lambda_returns.detach()
+            critic_states.detach(), lambda_returns.detach()
         )
 
         # ── Real TD anchor (v12+, 1-step) ── kept for backwards compat
@@ -562,6 +585,14 @@ class JEPAActorCriticTrainer:
 
         # ── Rollout health diagnostics ──
         with torch.no_grad():
+            # Is there anything left for the actor to learn from?
+            # actor_signal_std: size of the learning signal (v21/v22 faded to ~0).
+            # value_explained_var: 1 = V explains the returns, 0 = V is useless.
+            signal_std = actor_signal.std().item()
+            residual = lambda_returns - baseline
+            explained_var = (
+                1.0 - residual.var() / lambda_returns.var().clamp(min=1e-8)
+            ).item()
             imag_norm_start = emb_imag[:, 0].norm(dim=-1).mean().item()
             imag_norm_end = emb_imag[:, -1].norm(dim=-1).mean().item()
             return_scale = (
@@ -587,6 +618,8 @@ class JEPAActorCriticTrainer:
             "critic_lr": self.critic_opt.param_groups[0]["lr"],
             "prioritized_frac": prioritized_frac,
             "imag_start_event_rate": imag_start_event_rate,
+            "actor_signal_std": signal_std,
+            "value_explained_var": explained_var,
         }
 
 

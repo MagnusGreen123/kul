@@ -352,8 +352,11 @@ def main():
     )
 
     # ── Dedicated greedy-eval env (v19+) ──
+    # Random starts: without them every greedy episode is the same game
+    # (min == max in all 66 evals of v20-v22).
     eval_env = make_atari_env(
-        cfg["env"], n_frames=cfg.get("obs_channels", 4), seed=cfg["seed"] + 10000
+        cfg["env"], n_frames=cfg.get("obs_channels", 4), seed=cfg["seed"] + 10000,
+        noop_max=cfg.get("eval_noop_max", 30),
     )
 
     # ── Replay buffer ──

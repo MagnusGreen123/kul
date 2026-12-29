@@ -1,0 +1,17 @@
+# Install on the V100 machine:
+#   uv venv ~/venv-dreamer --python 3.12 && source ~/venv-dreamer/bin/activate
+#   uv pip install -r requirements-v100.txt --index-strategy unsafe-best-match
+#
+# A plain "pip install torch" now gives 2.16 with CUDA 13, and that build has no
+# code for the V100 (arch sm_70). 2.7.1 with CUDA 12.6 does.
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.7.1+cu126
+gymnasium[atari]
+ale-py
+einops
+wandb
+matplotlib
+opencv-python-headless
+numpy
+pyyaml
+python-dotenv

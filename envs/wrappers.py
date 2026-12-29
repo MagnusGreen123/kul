@@ -25,6 +25,27 @@ class FireResetWrapper(gym.Wrapper):
         return obs, info
 
 
+class NoopResetWrapper(gym.Wrapper):
+    """Wait a random number of raw frames after reset.
+
+    Pong without this is fully deterministic: a greedy policy then plays the
+    exact same game every time, so an eval over 3 episodes is really 1 episode.
+    """
+
+    def __init__(self, env: gym.Env, noop_max: int = 30, seed: int = 0):
+        super().__init__(env)
+        self.noop_max = noop_max
+        self.rng = np.random.default_rng(seed)
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        for _ in range(int(self.rng.integers(1, self.noop_max + 1))):
+            obs, _, terminated, truncated, info = self.env.step(0)  # NOOP
+            if terminated or truncated:
+                obs, info = self.env.reset(**kwargs)
+        return obs, info
+
+
 class MaxAndSkipWrapper(gym.Wrapper):
     """Repeat action for `skip` frames, return max of last 2 frames.
     Standard for NoFrameskip Atari envs."""
@@ -170,8 +191,10 @@ class TransposeWrapper(gym.ObservationWrapper):
 
 
 def make_atari_env(env_name: str, size: int = 64, n_frames: int = 4,
-                   seed: int = 42) -> gym.Env:
+                   seed: int = 42, noop_max: int = 0) -> gym.Env:
     """Create a fully wrapped Atari environment.
+
+    noop_max > 0 gives random starts (use it for eval). 0 keeps the old behavior.
 
     Pipeline: raw env -> max-and-skip -> grayscale -> resize -> normalize -> frame-stack -> transpose
     Output obs shape: (n_frames, size, size)  dtype: float32, range [-0.5, 0.5]
@@ -182,6 +205,8 @@ def make_atari_env(env_name: str, size: int = 64, n_frames: int = 4,
        len(env.unwrapped.get_action_meanings()) > 1 and \
        env.unwrapped.get_action_meanings()[1] == "FIRE":
         env = FireResetWrapper(env)
+    if noop_max > 0:
+        env = NoopResetWrapper(env, noop_max=noop_max, seed=seed)
     env = MaxAndSkipWrapper(env, skip=4)
     env = GrayscaleWrapper(env)
     env = ResizeWrapper(env, size=size)

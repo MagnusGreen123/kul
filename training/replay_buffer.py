@@ -81,12 +81,13 @@ class EpisodeReplayBuffer:
                 removed = self.episodes.popleft()
                 self._total_steps -= len(removed["reward"])
 
-    def sample(self, batch_size: int, device: torch.device = torch.device("cpu")
-               ) -> dict[str, torch.Tensor]:
+    def sample(self, batch_size: int, device: torch.device = torch.device("cpu"),
+               raw_obs: bool = False) -> dict[str, torch.Tensor]:
         """Sample a batch of sequential chunks.
 
         Returns dict with tensors of shape (B, L, ...).
         Episodes shorter than batch_length are skipped.
+        raw_obs=True returns obs as uint8 (4x smaller), see AsyncBatchPrefetcher.
         """
         with self._lock:
             valid = [ep for ep in self.episodes if len(ep["reward"]) >= self.batch_length]
@@ -111,11 +112,12 @@ class EpisodeReplayBuffer:
                 rew_list.append(ep["reward"][start:end])
                 done_list.append(ep["done"][start:end])
 
-        # Move uint8 to the device first, then convert to float32 [-0.5, 0.5]
-        # there. Converting on the CPU took ~0.9 s per batch and sent 4x the data.
-        # In-place math, so the GPU never holds more than one float copy.
-        obs_t = torch.from_numpy(np.stack(obs_list)).to(device).float()
-        obs_t.div_(255.0).sub_(0.5)
+        obs_np = np.stack(obs_list)
+        if not raw_obs:
+            # Decompress uint8 obs to float32 [-0.5, 0.5]
+            obs_np = obs_np.astype(np.float32) / 255.0 - 0.5
+
+        obs_t = torch.from_numpy(obs_np).to(device)
         act_t = torch.from_numpy(np.stack(act_list)).to(device)
         rew_t = torch.from_numpy(np.stack(rew_list)).to(device)
         done_t = torch.from_numpy(np.stack(done_list)).to(device)
@@ -156,10 +158,20 @@ class AsyncBatchPrefetcher:
         return actions
 
     def _worker(self):
+        """Build uint8 batches (0.25 GB each at batch 512x30, not 1 GB as float).
+
+        This thread runs while the main thread trains, and the training step can
+        use almost all GPU memory for a moment. So a failed copy to the GPU must
+        not stop the run: the batch then waits on the CPU and get() moves it.
+        """
         while not self._stop.is_set():
             try:
-                batch = self.buffer.sample(self.batch_size, self.device)
+                batch = self.buffer.sample(self.batch_size, raw_obs=True)
                 batch["action"] = self._make_onehot(batch["action"])
+                try:
+                    batch["obs"] = batch["obs"].to(self.device)
+                except torch.cuda.OutOfMemoryError:
+                    pass  # stays on the CPU, get() moves it
                 self.queue.put(batch, timeout=1.0)
             except self._queue_mod.Full:
                 continue  # Queue full, just retry
@@ -168,6 +180,15 @@ class AsyncBatchPrefetcher:
                     self._error = e
                 break  # Stop worker on any error — don't loop and mask it
 
+    def _finish(self, batch):
+        """Main thread only: move to the GPU and convert obs to float32 [-0.5, 0.5].
+
+        Only one float batch exists at a time, right before it is used.
+        """
+        batch = {k: v.to(self.device) for k, v in batch.items()}
+        batch["obs"] = batch["obs"].float().div_(255.0).sub_(0.5)
+        return batch
+
     def get(self, retries: int = 5, timeout: float = 60.0):
         for attempt in range(retries):
             if self._error is not None:
@@ -175,7 +196,7 @@ class AsyncBatchPrefetcher:
                 self._error = None
                 raise RuntimeError(f"Prefetcher worker failed: {err}") from err
             try:
-                return self.queue.get(timeout=timeout)
+                return self._finish(self.queue.get(timeout=timeout))
             except self._queue_mod.Empty:
                 # Worker may have died while we were waiting
                 if self._error is not None:

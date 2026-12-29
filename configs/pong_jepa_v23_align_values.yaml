@@ -8,6 +8,8 @@
 # Change from configs/pong_jepa_v21_lag0.yaml:
 #   + align_values: true    critic trains on (s_t, R_t), baseline is V(s_t)
 #
+# Speed only, no effect on learning: fast_starts and rollout_diag_every.
+#
 # NOT included: prioritized_imag_start (v22). v22 had the bug, so we do not
 # know yet if that idea helps. Test it alone after v23.
 
@@ -78,7 +80,8 @@ critic_lr: 1.0e-4
 repval_weight: 0.0
 horizon_curriculum_ac_steps: 0
 use_value_baseline: true
-align_values: true          # <- the only change from v21
+align_values: true          # <- the only change in learning from v21
+fast_starts: true           # speed: same choice of start states, no Python loop
 
 # Training
 batch_size: 512
@@ -96,6 +99,7 @@ collect_per_step: 4000
 train_ratio: 0.25
 
 # Schedule
+rollout_diag_every: 20      # speed: log rollout_cosine every 20th step
 prefill_steps: 10000
 total_steps: 500000
 checkpoint_every: 50000

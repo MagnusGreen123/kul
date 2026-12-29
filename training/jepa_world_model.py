@@ -223,6 +223,10 @@ class JEPAWorldModel(nn.Module):
         self.act_dim = act_dim
         self.history_size = cfg.get("history_size", 3)
         self.rollout_steps = cfg.get("rollout_steps", 2)
+        # The 15-step rollout below is only for logging. 1 = every step (old
+        # behavior), 20 = every 20th step, which saves 15 predictor calls.
+        self.rollout_diag_every = cfg.get("rollout_diag_every", 1)
+        self._forward_count = 0
 
     def encode(self, obs):
         """Encode observations to JEPA embeddings.
@@ -642,8 +646,10 @@ class JEPAWorldModel(nn.Module):
             HS = self.history_size
             ROLLOUT_STEPS = [5, 10, 15]
             max_horizon = max(ROLLOUT_STEPS)
+            log_rollout = self._forward_count % self.rollout_diag_every == 0
+            self._forward_count += 1
             # Need at least HS history + max_horizon real future = HS + max_horizon
-            if T >= HS + max_horizon:
+            if log_rollout and T >= HS + max_horizon:
                 emb_list = [embeddings[:, t] for t in range(HS)]  # initial history
                 act_list = [actions[:, t] for t in range(HS)]      # paired actions
                 rollout_cos = {}

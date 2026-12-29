@@ -147,6 +147,10 @@ class JEPAActorCriticTrainer:
         self.prioritized_imag_start = cfg.get("prioritized_imag_start", False)
         self.prioritized_imag_frac = cfg.get("prioritized_imag_frac", 0.5)
 
+        # v23: pick start states with one GPU call. Off keeps the old random
+        # stream, so v11-v21 reproduce exactly.
+        self.fast_starts = cfg.get("fast_starts", False)
+
         # v18: Imagination horizon curriculum.
         # h(step) = min(1 + step // ramp, max_horizon) where ramp ensures
         # horizon reaches max_horizon at step = horizon_curriculum_steps.
@@ -315,6 +319,14 @@ class JEPAActorCriticTrainer:
             valid = (dones < 0.5) & not_last                     # (B, T)
         else:
             valid = not_last.expand(B, T).clone()
+
+        # Same uniform choice as the loop below, but one GPU call instead of 512.
+        # The loop is why v21 took 44 h and v22 39.5 h.
+        if self.fast_starts and not self.prioritized_imag_start:
+            weights = valid.float()
+            none_valid = weights.sum(dim=1, keepdim=True) == 0
+            weights = torch.where(none_valid, not_last.float().expand(B, T), weights)
+            return torch.multinomial(weights, 1).squeeze(1), 0.0, 0.0
 
         # Backwards-compatible path — preserves exact v11/v20/v21 sampling.
         if not (self.prioritized_imag_start and real_rewards is not None):

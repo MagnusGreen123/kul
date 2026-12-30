@@ -205,6 +205,36 @@ def run_greedy_eval(env, actor, wm, device, n_episodes=3, max_steps=12000):
 
 
 @torch.no_grad()
+def refresh_batchnorm(wm, buffer, n_batches, device, batch_size=128):
+    """v26: recompute the batch-norm numbers that are used when the agent plays.
+
+    Training normalizes the embeddings with the mean of each batch. Playing
+    uses a stored running mean instead. The encoder moves at every training
+    step, so the running mean is always a bit behind, and the actor then sees
+    something else than it was trained on. How bad it gets is random: the v25
+    checkpoint at 200k scored -21 with the stored numbers, and -4 to +8 with
+    numbers recomputed from new games (same weights).
+
+    Returns how far off the stored mean was, in standard deviations.
+    """
+    bn = wm.encoder_bn
+    old_mean = bn.running_mean.clone()
+    old_momentum = bn.momentum
+    was_training = bn.training
+
+    bn.reset_running_stats()
+    bn.momentum = None          # plain average over all the batches below
+    bn.train()
+    for _ in range(n_batches):
+        obs = buffer.sample(batch_size, raw_obs=True)["obs"].to(device)
+        wm.encode(obs.float().div_(255.0).sub_(0.5))
+    bn.momentum = old_momentum
+    bn.train(was_training)
+
+    return ((old_mean - bn.running_mean).abs() / bn.running_var.sqrt()).mean().item()
+
+
+@torch.no_grad()
 def measure_imagination_diagnostics(wm, critic, frozen_batch, device):
     """v19+: critic-divergence telemetry on a FROZEN reference batch.
 
@@ -386,14 +416,44 @@ def main():
     _ac_warmup_logged = False
 
     # ── Prefill ──
-    if args.resume and global_step > 0:
-        print(f"Resume mode: collecting {collect_per_step} warmup steps with learned policy...")
-        episodes, steps = collector.collect_steps(collect_per_step, random=False)
-        for obs, actions, rewards, dones in episodes:
-            buffer.add_episode(obs, actions, rewards, dones)
+    refresh_bn_batches = cfg.get("refresh_bn_batches", 0)   # v26: 0 = old behavior
+    warmup_scores = []
+
+    def collect_with_policy(n_steps):
+        """Play with the current policy. Returns the scores of the finished games."""
+        scores, steps = [], 0
+        while steps < n_steps:
+            episodes, n = collector.collect_steps(
+                min(collect_per_step, n_steps - steps), random=False)
+            steps += n
+            for obs, actions, rewards, dones in episodes:
+                buffer.add_episode(obs, actions, rewards, dones)
+                scores.append(float(rewards.sum()))
         for obs, actions, rewards, dones in collector.flush_partial_episodes(cfg["batch_length"]):
             buffer.add_episode(obs, actions, rewards, dones)
+        return scores, steps
+
+    if args.resume and global_step > 0:
+        if refresh_bn_batches > 0:
+            # The numbers in the checkpoint can be stale, and then the agent
+            # plays badly. Play a little and refresh, three times, and throw
+            # those games away.
+            for i in range(3):
+                collect_with_policy(collect_per_step)
+                stale = refresh_batchnorm(wm, buffer, refresh_bn_batches, device)
+                print(f"Batch-norm refresh {i + 1}/3: stored mean was {stale:.2f} std off")
+                buffer.clear()
+                collector._reset_all()
+        warmup_steps = cfg.get("resume_warmup_steps", collect_per_step)
+        print(f"Resume mode: collecting {warmup_steps} warmup steps with learned policy...")
+        warmup_scores, steps = collect_with_policy(warmup_steps)
         print(f"Warmup done: {steps} steps, {len(buffer)} episodes in buffer")
+        if warmup_scores:
+            print(f"Warmup games: mean {np.mean(warmup_scores):+.1f}, "
+                  f"min {min(warmup_scores):+.0f}, max {max(warmup_scores):+.0f} "
+                  f"({len(warmup_scores)} finished games)")
+        if refresh_bn_batches > 0:
+            refresh_batchnorm(wm, buffer, refresh_bn_batches, device)
     else:
         print(f"Prefilling {cfg['prefill_steps']} steps with random actions ({n_envs} envs)...")
         prefill_steps = 0
@@ -433,7 +493,10 @@ def main():
     reward_window = deque(maxlen=reward_window_size)
     best_window_avg = float("-inf")
     best_window_min_eps = cfg.get("best_window_min_eps", 30)
-    if args.resume and _resumed_best != float("-inf"):
+    if warmup_scores and refresh_bn_batches > 0:
+        # The old games were played with stale batch-norm numbers. Start over.
+        reward_window.extend(warmup_scores)
+    elif args.resume and _resumed_best != float("-inf"):
         best_window_avg = _resumed_best
         for r in _resumed_window[-reward_window_size:]:
             reward_window.append(r)
@@ -563,6 +626,11 @@ def main():
                     accumulated.setdefault(k, []).append(v)
 
             avg_losses = {k: sum(v) / len(v) for k, v in accumulated.items()}
+            # v26: the next games, the eval and the checkpoint use these numbers
+            if refresh_bn_batches > 0:
+                avg_losses["diag/bn_stale"] = refresh_batchnorm(
+                    wm, buffer, refresh_bn_batches, device
+                )
             # v19+: critic-divergence + rank telemetry on the frozen batch
             if frozen_eval_batch is not None:
                 avg_losses.update(measure_imagination_diagnostics(

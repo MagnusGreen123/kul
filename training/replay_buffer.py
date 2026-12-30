@@ -81,6 +81,12 @@ class EpisodeReplayBuffer:
                 removed = self.episodes.popleft()
                 self._total_steps -= len(removed["reward"])
 
+    def clear(self):
+        """Remove all episodes."""
+        with self._lock:
+            self.episodes.clear()
+            self._total_steps = 0
+
     def sample(self, batch_size: int, device: torch.device = torch.device("cpu"),
                raw_obs: bool = False) -> dict[str, torch.Tensor]:
         """Sample a batch of sequential chunks.

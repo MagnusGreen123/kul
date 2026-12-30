@@ -1,0 +1,123 @@
+# v24: hide the score. One change from v23.
+#
+# The problem in almost every JEPA run: the critic starts to swing, and the agent
+# stops learning (or falls, like v6). The reason, measured on v15 and v22:
+#   - the score is the only thing on the screen that stands still
+#   - the world model makes it stronger for every imagined step: over 15 steps
+#     up to 6 % in v22 and 59 % in v15. In real games nothing gets stronger.
+#   - gamma only removes 4.4 % over 15 steps, so values built on the score grow
+#     for every update until the critic blows up
+#
+# Change from configs/pong_jepa_v23_align_values.yaml:
+#   + hide_top_rows: 7    paints the score in the background color
+#
+# Everything else is the same as v23.
+
+env: "PongNoFrameskip-v4"
+pixel_env: true
+hide_top_rows: 7            # <- the only change from v23. Hides the score.
+seed: 42
+
+# Encoder
+embed_dim: 256
+obs_channels: 4
+cnn_depth: 48
+
+# Predictor
+pred_depth: 4
+pred_heads: 4
+pred_mlp_dim: 512
+pred_dropout: 0.1
+history_size: 3
+
+# SIGReg
+sigreg_weight: 0.1
+sigreg_knots: 17
+sigreg_projections: 1024
+
+# EMA target encoder, predictor trained with MSE in embedding space
+use_ema_target: true
+target_ema_decay: 0.99
+predictor_loss: mse_target
+
+# Encoder helpers (same as v20-v22)
+byol_encoder_weight: 0.3
+inv_dyn_weight: 0.3
+cpc_weight: 0.5
+cpc_horizons: [1, 3, 5]
+cpc_proj_dim: 128
+cpc_hidden_dim: 256
+cpc_temperature: 0.1
+cpc_var_weight: 1.0
+cpc_ramp_steps: 20000
+cpc_max_samples: 1024
+
+# Loss weights
+pred_weight: 1.0
+rollout_weight: 0.5
+rollout_steps: 5
+use_symlog: true
+reward_weight: 10.0
+reward_loss_mode: event
+reward_event_weight: 30.0
+
+# Aux decoder (the ball disappears without it)
+aux_recon_weight: 1.0
+aux_decoder_depth: 32
+fg_weight: 50.0
+
+# Actor-critic
+ac_warmup_steps: 20000
+ac_gate_threshold: null
+act_dim: 6
+mlp_units: 400
+horizon: 15
+gamma: 0.997
+lambda_: 0.95
+entropy_coeff: 3.0e-3
+critic_ema_decay: 0.98
+critic_grad_clip: 1.5
+critic_lr: 1.0e-4
+repval_weight: 0.0
+horizon_curriculum_ac_steps: 0
+use_value_baseline: true
+align_values: true
+fast_starts: true           # speed: same choice of start states, no Python loop
+
+# Training
+batch_size: 512
+batch_length: 30
+learning_rate: 1.0e-4
+actor_lr: 1.0e-4
+max_grad_norm: 2.0
+mixed_precision: false
+warmup_steps: 5000
+lr_schedule: cosine
+
+# Collection
+n_envs: 24
+collect_per_step: 4000
+train_ratio: 0.25
+
+# Schedule
+rollout_diag_every: 20      # speed: log rollout_cosine every 20th step
+prefill_steps: 10000
+total_steps: 500000
+checkpoint_every: 50000
+log_every: 4000
+
+# Greedy eval, random starts so the episodes are different games
+eval_every: 20000
+eval_episodes: 3
+eval_noop_max: 30
+frozen_eval_batch_size: 64
+
+# Buffer
+buffer_max_steps: 200000
+reward_window_size: 50
+best_window_min_eps: 30
+
+# Wandb
+wandb_project: "dreamer"
+use_wandb: true
+run_name: "jepa-v24-hide-score"

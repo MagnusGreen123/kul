@@ -37,8 +37,9 @@ class JEPACollector:
     """
 
     def __init__(self, env_name, n_envs, actor, world_model, device, act_dim,
-                 obs_channels=4, seed=42):
-        self.envs = [make_atari_env(env_name, n_frames=obs_channels, seed=seed + i)
+                 obs_channels=4, seed=42, hide_top_rows=0):
+        self.envs = [make_atari_env(env_name, n_frames=obs_channels, seed=seed + i,
+                                    hide_top_rows=hide_top_rows)
                      for i in range(n_envs)]
         self.n_envs = n_envs
         self.actor = actor
@@ -349,6 +350,7 @@ def main():
     collector = JEPACollector(
         cfg["env"], n_envs, actor, wm, device, act_dim,
         obs_channels=cfg.get("obs_channels", 4), seed=cfg["seed"],
+        hide_top_rows=cfg.get("hide_top_rows", 0),
     )
 
     # ── Dedicated greedy-eval env (v19+) ──
@@ -357,6 +359,7 @@ def main():
     eval_env = make_atari_env(
         cfg["env"], n_frames=cfg.get("obs_channels", 4), seed=cfg["seed"] + 10000,
         noop_max=cfg.get("eval_noop_max", 30),
+        hide_top_rows=cfg.get("hide_top_rows", 0),
     )
 
     # ── Replay buffer ──

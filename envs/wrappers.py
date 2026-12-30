@@ -118,6 +118,26 @@ class ResizeWrapper(gym.ObservationWrapper):
         return cv2.resize(obs, (self.size, self.size), interpolation=cv2.INTER_AREA)
 
 
+class HideTopWrapper(gym.ObservationWrapper):
+    """Paint the top rows in the background color. Hides the score in Pong.
+
+    Why: the score is the only thing on the screen that stands still for a long
+    time, and the world model makes it a little stronger for every imagined
+    step (up to 6 % in v22 and 59 % in v15 over 15 steps). The critic then
+    builds its values on the score instead of the ball, and they blow up.
+    """
+
+    def __init__(self, env: gym.Env, rows: int, color: int = 87):
+        super().__init__(env)
+        self.rows = rows
+        self.color = color      # gray level of the empty board in Pong
+
+    def observation(self, obs: np.ndarray) -> np.ndarray:
+        obs = obs.copy()
+        obs[:self.rows] = self.color
+        return obs
+
+
 class NormalizeWrapper(gym.ObservationWrapper):
     """Normalize uint8 [0, 255] to float32 [-0.5, 0.5]."""
 
@@ -191,10 +211,12 @@ class TransposeWrapper(gym.ObservationWrapper):
 
 
 def make_atari_env(env_name: str, size: int = 64, n_frames: int = 4,
-                   seed: int = 42, noop_max: int = 0) -> gym.Env:
+                   seed: int = 42, noop_max: int = 0,
+                   hide_top_rows: int = 0) -> gym.Env:
     """Create a fully wrapped Atari environment.
 
     noop_max > 0 gives random starts (use it for eval). 0 keeps the old behavior.
+    hide_top_rows = 7 hides the score in Pong. 0 keeps the old behavior.
 
     Pipeline: raw env -> max-and-skip -> grayscale -> resize -> normalize -> frame-stack -> transpose
     Output obs shape: (n_frames, size, size)  dtype: float32, range [-0.5, 0.5]
@@ -210,6 +232,8 @@ def make_atari_env(env_name: str, size: int = 64, n_frames: int = 4,
     env = MaxAndSkipWrapper(env, skip=4)
     env = GrayscaleWrapper(env)
     env = ResizeWrapper(env, size=size)
+    if hide_top_rows > 0:
+        env = HideTopWrapper(env, rows=hide_top_rows)
     env = NormalizeWrapper(env)
     env = FrameStackWrapper(env, n_frames=n_frames)
     env = TransposeWrapper(env)
